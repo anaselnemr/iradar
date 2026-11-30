@@ -9,6 +9,7 @@
     Update detected on <a href="{{ u.url }}" target="_blank">{{ u.url }}</a></h1>
   <div class="muted">Detected {{ c.ts|localtime }} (local time) — comparing snapshot of
     {{ old_snap.ts|localtime if old_snap else '?' }} vs {{ new_snap.ts|localtime if new_snap else '?' }}</div>
+  {% if not upd %}
   {% set parts = c.components|fromjson if c.components else [] %}
   {% if parts %}
   <div class="whatchanged">
@@ -24,6 +25,7 @@
     .wc-list { margin: 0; padding-left: 20px; font-size: 13.5px; }
     .wc-list li { margin: 2px 0; }
   </style>
+  {% endif %}
   {% endif %}
   <div style="margin-top:12px">
     {% if c.text_changed %}<span class="badge b-changed">TEXT: +{{ c.lines_added }} / −{{ c.lines_removed }} lines</span>{% endif %}
@@ -77,9 +79,322 @@
 </div>
 {% endif %}
 
+{#- ---- the updates: numbered, merged, placed (updates.py) ----------------- -#}
+{% macro tone(u) %}{{ 'add' if u.verb in ('added', 'filled') or u.how == 'added' else 'del' if u.verb in ('removed', 'emptied') or u.how == 'removed' else 'chg' }}{% endmacro %}
+{% macro verbword(u) %}{{ {'added': 'added', 'removed': 'removed', 'replaced': 'replaced',
+  'link changed': 'link changed', 'emptied': 'emptied', 'filled': 'filled'}.get(u.verb, u.how or 'changed') }}{% endmacro %}
+{% macro q(s, n=110) %}“{{ s|truncate(n, true, '…', 0) }}”{% endmacro %}
+{#- One update in the Dashboard's three tones (the ES-wide list's
+    edit_label): the section muted, what it is in ink, what happened as one
+    coloured word - so this page reads as the same list, opened up. -#}
+{% macro label(u) -%}
+  {%- set vt = tone(u) -%}
+  {%- if u.section %}<span class="el-sec">{{ u.section }}:</span> {% endif -%}
+  <span class="el-what">
+  {%- if u.kind == 'item' and u.verb == 'replaced' -%}
+    <span class="el-old">{{ q(u.old, 70) }}</span> → {{ q(u.title, 70) }}
+  {%- elif u.kind == 'item' and u.verb == 'changed' -%}
+    {%- if u.places > 1 %}{{ u.places }} items’ {{ u.what }}{% else %}{{ q(u.title, 80) }} {{ u.what }}{% endif -%}
+  {%- elif u.kind == 'item' -%}{{ q(u.title, 100) }}
+  {%- elif u.kind == 'price' -%}{% set f = u.fields[0] %}<span class="el-old">{{ f[1] or '(none)' }}</span> → {{ f[2] or '(none)' }}
+  {%- elif u.kind == 'text' -%}
+    {%- set rm = u.lines|selectattr(0, 'equalto', '-')|map(attribute=1)|list -%}
+    {%- set ad = u.lines|selectattr(0, 'equalto', '+')|map(attribute=1)|list -%}
+    {%- if rm and ad and rm|length == 1 and ad|length == 1 -%}<span class="el-old">{{ q(rm[0], 60) }}</span> → {{ q(ad[0], 60) }}
+    {%- elif rm and ad -%}<span class="el-old">{{ q(rm[0], 50) }}</span> → {{ q(ad[0], 50) }}{% set more = rm|length + ad|length - 2 %} and {{ more }} more line{{ 's' if more != 1 }}
+    {%- else -%}{% set ls = rm or ad %}{{ q(ls[0], 100) }}{% if ls|length > 1 %} and {{ ls|length - 1 }} more line{{ 's' if ls|length > 2 }}{% endif %}
+    {%- endif -%}
+  {%- elif u.kind == 'component' -%}{{ u.title }}
+  {%- elif u.kind == 'images' -%}+{{ u.added }} / −{{ u.removed }} images
+  {%- elif u.kind == 'layout' -%}Layout
+  {%- else -%}{{ u.title }}{%- endif -%}
+  </span> <span class="el-v el-{{ vt }}">{{ verbword(u) }}</span>
+  {%- if u.places > 1 and not (u.kind == 'item' and u.verb == 'changed') %}<span class="el-sec"> · {{ u.places }} places</span>{% endif -%}
+{%- endmacro %}
+{% set WHERE = {'hidden': 'Not on screen: inside a closed tab, pop-up or menu',
+                'offscreen': 'Off-screen, in a carousel',
+                'data': 'Page data, not drawn on the page',
+                'unrecorded': 'No position recorded for this capture',
+                'spacing': 'Only spacing in the text changed: nothing on the page looks different'} %}
+{#- a pixel close-up (compare's BEFORE | AFTER strip) shown the new way:
+    Before above After, each half cut from the one strip by CSS -#}
+{% macro areafigs(list) -%}
+  <div class="ucrops">
+  {% for a in list %}{% for cap, pos in (('Before', '0% 100%'), ('After', '100% 100%')) %}
+    <figure><figcaption>{{ cap }}</figcaption>
+      <a href="{{ url_for('change_art', change_id=c.id, name=a.name) }}" target="_blank" title="Open the close-up">
+      <div class="crop area" style="aspect-ratio:{{ a.ratio }}; background-image:url('{{ url_for('change_art', change_id=c.id, name=a.name) }}'); background-size:{{ a.size }} auto; background-position:{{ pos }}"></div></a>
+    </figure>
+  {% endfor %}{% endfor %}
+  </div>
+{%- endmacro %}
+
+{% if upd %}
+{% set any_pos = umaps.old or umaps.new %}
+{% set any_crop = upd|selectattr('crops')|list %}
+<style>
+  .upd h2 { display:flex; align-items:baseline; gap:8px; margin:0 0 10px; }
+  .upd h2 b { color:var(--warn); font-variant-numeric:tabular-nums; }
+  .upd-top { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:22px; align-items:start; }
+  .upd-rows { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); min-width:0; }
+  .urow { padding:12px 6px 14px; border-bottom:1px solid var(--line); scroll-margin-top:14px;
+          border-radius:4px; }
+  .urow.hot { background:var(--hover); }
+  .ulink { font-size:12.5px; overflow-wrap:anywhere; }
+  .upd-list a { display:grid; grid-template-columns:34px minmax(0,1fr); gap:10px;
+                align-items:baseline; padding:8px 6px; border-bottom:1px solid var(--line);
+                color:var(--ink); text-decoration:none; border-radius:4px;
+                font-size:13.5px; line-height:1.55; }
+  .upd-list a:hover, .upd-list a.hot { background:var(--hover); }
+  .upd-list .utext { min-width:0; overflow-wrap:anywhere; }
+  /* the Dashboard's three tones (index.html, edit_label) */
+  .el-sec { color:var(--muted); }
+  .el-what { color:color-mix(in srgb, var(--ink) 85%, transparent); }
+  .el-old { color:var(--muted); }
+  .el-v { font-size:12px; font-weight:600; }
+  .el-add { color:var(--ok); } .el-del { color:var(--err); } .el-chg { color:var(--warn); }
+  /* number pills in the status badges' own tints: updated / live / error */
+  .unum { display:inline-grid; place-items:center; min-width:24px; height:22px; padding:0 7px;
+          border-radius:11px; font-size:12px; font-weight:600;
+          font-variant-numeric:tabular-nums; box-sizing:border-box; }
+  .unum.chg { background:#ffedd5; color:#c2410c; }
+  .unum.add { background:#dcfce7; color:#166534; }
+  .unum.del { background:#fee2e2; color:#991b1b; }
+  [data-theme="dark"] .unum.chg { background:rgba(251,146,60,.16); color:#fb923c; }
+  [data-theme="dark"] .unum.add { background:rgba(52,211,153,.14); color:#34d399; }
+  [data-theme="dark"] .unum.del { background:rgba(248,113,113,.16); color:#f87171; }
+  .udone, .udone .el-what { color:var(--muted); }
+  .udone .unum { background:var(--hover); color:var(--muted); }
+  .udone-tag { font-size:12px; color:var(--ok); white-space:nowrap; }
+  .uold { color:var(--muted); text-decoration:line-through; text-decoration-thickness:1px; }
+  .unew { color:var(--ink); }
+  .upd-maps { display:flex; gap:12px; position:sticky; top:12px; }
+  .upd-maps figure { margin:0; }
+  .upd-maps figcaption { font-size:11.5px; color:var(--muted); margin-bottom:4px; text-align:center; }
+  .pmap { position:relative; background-size:100% auto; background-repeat:no-repeat;
+          border:1px solid var(--line); border-radius:4px; }
+  .pdot { position:absolute; transform:translate(-50%,-50%); min-width:18px; height:18px;
+          padding:0 4px; box-sizing:border-box; border-radius:9px; font-size:10.5px; font-weight:700;
+          display:grid; place-items:center; color:#fff; text-decoration:none;
+          box-shadow:0 0 0 2px var(--card); }
+  /* on a picture a tint vanishes: the badges' ink, solid */
+  .pdot.chg { background:#c2410c; } .pdot.add { background:#166534; } .pdot.del { background:#991b1b; }
+  .pdot.about { opacity:.7; border:1.5px dashed #fff; }
+  .pdot.hot { transform:translate(-50%,-50%) scale(1.35); z-index:2; }
+  .upd-none { margin:10px 0 0; }
+
+  .uhead { display:grid; grid-template-columns:34px minmax(0,1fr); gap:10px; align-items:start; }
+  .uhead .unum { min-width:30px; height:26px; border-radius:13px; font-size:13px; }
+  .utitle { font-size:14.5px; line-height:1.5; overflow-wrap:anywhere; padding-top:2px; }
+  .utitle .el-what { color:var(--ink); font-weight:600; }
+  .uhead .umeta { color:var(--muted); font-size:12.5px; margin-top:2px; }
+  .ubody { margin:6px 0 0 44px; font-size:13.5px; }
+  .ubody ul { margin:4px 0; padding-left:18px; }
+  .ubody li { margin:2px 0; overflow-wrap:anywhere; }
+  .ulines { font-family:Consolas,monospace; font-size:12.5px; border:1px solid var(--line);
+            border-radius:6px; overflow:hidden; margin-top:6px; }
+  .ulines div { padding:2px 10px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .ulines .add { background:#dcfce7; } .ulines .del { background:#fee2e2; text-decoration:line-through; }
+  [data-theme="dark"] .ulines .add { background:rgba(52,211,153,.14); }
+  [data-theme="dark"] .ulines .del { background:rgba(248,113,113,.14); }
+  .ucrops { display:grid; grid-template-columns:minmax(0,900px); gap:8px; margin:10px 0 0 44px; }
+  .ucrops figure { margin:0; min-width:0; }
+  .ucrops figcaption { font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .crop { position:relative; width:100%; background-repeat:no-repeat; background-color:#fff;
+          border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .crop i { position:absolute; border:2px solid #c2410c; border-radius:4px;
+            box-shadow:0 0 0 3px rgba(234,88,12,.18); }
+  .crop.del i { box-shadow:0 0 0 3px rgba(220,38,38,.16); }
+  .crop.add i { box-shadow:0 0 0 3px rgba(22,163,74,.16); }
+
+  .crop.del i { border-color:#991b1b; } .crop.add i { border-color:#166534; }
+  .crop.found i { border-style:dashed; box-shadow:none; }
+  /* what went, on BEFORE: struck through, not just outlined */
+  .crop.gone i { border:2px dashed #991b1b; box-shadow:none;
+                 background:repeating-linear-gradient(135deg, rgba(220,38,38,.30) 0 2px, transparent 2px 7px); }
+  .uimgs figure { margin:4px 0 10px; }
+  .uimgs figcaption { font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .uimg-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .uimg { display:grid; place-items:center; width:132px; height:92px; border-radius:6px;
+          border:2px solid; background:#fff; overflow:hidden; }
+  .uimg.add { border-color:#166534; } .uimg.del { border-color:#991b1b; }
+  .uimg img { max-width:100%; max-height:100%; object-fit:contain; }
+  .uwhere { margin:4px 0 0 44px; color:var(--muted); font-size:12.5px; }
+  .more summary { cursor:pointer; font-weight:600; font-size:14.5px; }
+  .more[open] summary { margin-bottom:10px; }
+  @media (max-width:900px) {
+    .upd-top { grid-template-columns:1fr; }
+    .upd-maps { position:static; }
+    .ucrops { grid-template-columns:1fr; margin-left:0; }
+    .ubody, .uwhere { margin-left:0; }
+  }
+</style>
+
+{#- ONE list: every update once, in page order, its Before / After right
+    under its line. A list on top and the same lines again as cards below
+    said everything twice. -#}
+<div class="card upd">
+  <h2>Updates <b>{{ upd|length }}</b></h2>
+  <div class="upd-top">
+    <ol class="upd-rows">
+      {% for x in upd %}
+      <li class="urow{{ ' udone' if x.done }}" id="u{{ x.n }}" data-n="{{ x.n }}">
+        <div class="uhead">
+          <span class="unum {{ tone(x) }}">{{ x.n }}</span>
+          <div class="utitle">{{ label(x) }}{% if x.done %} <span class="udone-tag">✔ approved with an ES-wide change</span>{% endif %}</div>
+        </div>
+        {% if x.kind == 'item' and x.members %}
+        <div class="ubody"><ul>
+          {% for t, href, fields in x.members[:12] %}
+          <li>{% if href %}<a href="{{ href }}" target="_blank">{{ t }}</a>{% else %}{{ t }}{% endif %}:
+            {% for f, o, n in fields %}<span class="muted">{{ f }}</span> <span class="uold">{{ o or '(empty)' }}</span> → <span class="unew">{{ n or '(empty)' }}</span>{{ ';' if not loop.last }} {% endfor %}</li>
+          {% endfor %}
+          {% if x.members|length > 12 %}<li class="muted">and {{ x.members|length - 12 }} more</li>{% endif %}
+        </ul></div>
+        {% elif x.kind == 'item' and (x.url or x.extra) %}
+        {% if x.url %}<div class="ubody"><a href="{{ x.url }}" target="_blank" class="ulink">{{ x.url }}</a></div>{% endif %}
+        {% if x.extra %}<div class="ubody"><div class="ulines">
+          {% for t, l in x.extra[:14] %}<div class="{{ 'add' if t == '+' else 'del' }}">{{ l }}</div>{% endfor %}
+        </div></div>{% endif %}
+        {% elif x.kind == 'text' and (x.lines|length > 2 or x.lines|map(attribute=1)|map('length')|max > 60
+                                        or (x.lines|length == 2 and x.lines[0][0] == x.lines[1][0])) %}
+        <div class="ubody"><div class="ulines">
+          {% for t, l in x.lines[:14] %}<div class="{{ 'add' if t == '+' else 'del' }}">{{ l }}</div>{% endfor %}
+          {% if x.lines|length > 14 %}<div class="muted">and {{ x.lines|length - 14 }} more lines</div>{% endif %}
+        </div></div>
+        {% elif x.kind == 'images' %}
+        <div class="ubody uimgs">
+          {% for side, lst in (('Added', img_added), ('Removed', img_removed)) %}{% if lst %}
+          <figure><figcaption>{{ side }}</figcaption>
+            <div class="uimg-row">{% for i in lst[:8] %}{% set small = i ~ ('?wid=264' if '/is/image/' in i and '?' not in i else '') %}<a href="{{ i }}" target="_blank" title="{{ i }}" class="uimg {{ 'add' if side == 'Added' else 'del' }}"><img src="{{ small }}" alt=""></a>{% endfor %}
+            {% if lst|length > 8 %}<a href="#more-images" class="muted">and {{ lst|length - 8 }} more</a>{% endif %}</div>
+          </figure>{% endif %}{% endfor %}
+        </div>
+        {% endif %}
+        {% if x.crops %}
+        <div class="ucrops">
+          {% for side, cap, snap in (('old', 'Before', old_snap), ('new', 'After', new_snap)) %}
+          {% set cr = x.crops.get(side) %}
+          {% if cr %}
+          <figure><figcaption>{{ cap }}{% if x.where.get(side) == 'about' %} · where it was{% endif %}</figcaption>
+            <a href="{{ url_for('snapshot_screenshot', snap_id=snap.id) }}" target="_blank" title="Open the whole page">
+            <div class="crop {{ tone(x) }}{{ ' found' if cr.found }}{{ ' gone' if cr.gone and side == 'old' }}"
+                 style="aspect-ratio:{{ cr.ratio }}; background-image:url('{{ url_for('snapshot_screenshot', snap_id=snap.id) }}'); background-size:{{ cr.size }} auto; background-position:{{ cr.pos }}">
+              {% for b in cr.boxes %}<i style="left:{{ '%.2f' % b.l }}%; top:{{ '%.2f' % b.t }}%; width:{{ '%.2f' % b.w }}%; height:{{ '%.2f' % b.h }}%"></i>{% endfor %}
+            </div></a>
+          </figure>
+          {% endif %}
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if x.areas %}{{ areafigs(x.areas) }}{% endif %}
+        {% set ns = namespace(w=[]) %}
+        {% for side in ('old', 'new') %}{% set w = x.where.get(side) %}
+          {% if w in ('hidden', 'offscreen', 'data', 'spacing') and not x.crops.get(side) and WHERE[w] not in ns.w %}{% set ns.w = ns.w + [WHERE[w]] %}{% endif %}
+        {% endfor %}
+        {% if any_pos and not x.crops and not x.areas and not ns.w and x.kind not in ('images',) %}{% set ns.w = ['No picture: not found on either screenshot'] %}{% endif %}
+        {% if ns.w %}<div class="uwhere">{{ ns.w|join(' · ') }}</div>{% endif %}
+      </li>
+      {% endfor %}
+      {% if uareas %}
+      <li class="urow">
+        <div class="uhead"><span></span><div class="utitle"><span class="el-what">Changed on the pictures</span></div></div>
+        {{ areafigs(uareas) }}
+      </li>
+      {% endif %}
+    </ol>
+    {#- the page strip earns its room beside a list of four or more -#}
+    {% if any_pos and upd|length >= 4 %}
+    <div class="upd-maps">
+      {% for side, cap, snap in (('old', 'Before', old_snap), ('new', 'After', new_snap)) %}
+      {% set m = umaps[side] %}
+      {% if m %}
+      <figure><figcaption>{{ cap }}</figcaption>
+        <div class="pmap" style="width:{{ m.w }}px; height:{{ m.h }}px; background-image:url('{{ url_for('snapshot_screenshot', snap_id=snap.id) }}')">
+          {% for d in m.dots %}{% set x = upd[d.n - 1] %}
+          <a class="pdot {{ tone(x) }}{{ ' about' if d.about }}" data-n="{{ d.n }}" href="#u{{ d.n }}"
+             style="left:{{ '%.2f' % ([[d.x, 12]|max, 88]|min) }}%; top:{{ '%.2f' % ([[d.y, 1.5]|max, 98.5]|min) }}%"
+             title="{{ d.n }}">{{ d.n }}</a>
+          {% endfor %}
+        </div>
+      </figure>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+<script>
+// the list, the page strip and the cards point at each other: hovering a
+// number lights its dots and its row
+(function () {
+  function hot(n, on) {
+    document.querySelectorAll('[data-n="' + n + '"]').forEach(function (el) {
+      el.classList.toggle('hot', on);
+    });
+  }
+  document.querySelectorAll('.urow, .pdot').forEach(function (el) {
+    el.addEventListener('mouseenter', function () { hot(el.dataset.n, true); });
+    el.addEventListener('mouseleave', function () { hot(el.dataset.n, false); });
+  });
+  // numbers that land on the same spot sit next to each other, never on top
+  // of each other, and never off the picture: each dot takes the nearest
+  // free place beside its spot (right, left, then the row below), inside
+  // the picture's edges
+  function unstack(box) {
+    var ds = [].slice.call(box.querySelectorAll('.pdot'));
+    ds.forEach(function (d) { d.style.marginLeft = '0px'; d.style.marginTop = '0px'; });
+    var bb = box.getBoundingClientRect();
+    var rs = ds.map(function (d) { return [d, d.getBoundingClientRect()]; });
+    rs.sort(function (a, b) { return (a[1].top - b[1].top) || (a[1].left - b[1].left); });
+    var placed = [];
+    function free(l, t, w, h) {
+      if (l < bb.left || l + w > bb.right) return false;
+      return !placed.some(function (q) {
+        return l < q.right + 2 && l + w > q.left - 2 && t < q.bottom + 1 && t + h > q.top - 1;
+      });
+    }
+    rs.forEach(function (p) {
+      var r = p[1], w = r.width, h = r.height, best = null;
+      for (var row = 0; row < 8 && !best; row++) {
+        for (var k = 0; k < 13 && !best; k++) {
+          var step = k === 0 ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2);
+          var l = Math.min(Math.max(r.left + step * (w + 3), bb.left), bb.right - w);
+          var t = r.top + row * (h + 2);
+          if (free(l, t, w, h)) best = [l - r.left, t - r.top];
+        }
+      }
+      best = best || [0, 0];
+      p[0].style.marginLeft = best[0] + 'px';
+      p[0].style.marginTop = best[1] + 'px';
+      placed.push({left: r.left + best[0], right: r.right + best[0],
+                   top: r.top + best[1], bottom: r.bottom + best[1]});
+    });
+  }
+  function all() { document.querySelectorAll('.pmap, .fshot').forEach(unstack); }
+  // the full screenshots come further down the page than this script
+  function ready() {
+    document.querySelectorAll('.fshot .pdot').forEach(function (el) {
+      el.addEventListener('mouseenter', function () { hot(el.dataset.n, true); });
+      el.addEventListener('mouseleave', function () { hot(el.dataset.n, false); });
+    });
+    document.querySelectorAll('.fshot img').forEach(function (im) {
+      if (!im.complete) im.addEventListener('load', function () { unstack(im.parentNode); });
+    });
+    all();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
+  else ready();
+  window.addEventListener('resize', all);
+})();
+</script>
+{% endif %}
+
+{#- ---- the raw evidence, folded away when the updates above carry it ---- -#}
 {% if hunks %}
 <div class="card">
-  <h2>Text updates <span class="muted">(red = removed, green = added)</span></h2>
+  <details class="more"{{ ' open' if not upd }}>
+  <summary>Text diff <span class="muted">(red = removed, green = added)</span></summary>
   {% for h in hunks %}
   <div class="diff">
     <div class="h">around line {{ h.old_start }}</div>
@@ -88,12 +403,14 @@
     {% endfor %}
   </div>
   {% endfor %}
+  </details>
 </div>
 {% endif %}
 
 {% if lib_diff %}
 <div class="card">
-  <h2>Library updates <span class="muted">(documents / resources / videos / news)</span></h2>
+  <details class="more"{{ ' open' if not upd }}>
+  <summary>Library differences <span class="muted">(documents / resources / videos / news)</span></summary>
   {% for label, d in lib_diff.items() %}
     <h3 style="font-size:14.5px; margin:14px 0 4px">{{ label }}</h3>
     {% if d.added %}
@@ -122,12 +439,14 @@
     </ul>
     {% endif %}
   {% endfor %}
+  </details>
 </div>
 {% endif %}
 
 {% if img_added or img_removed %}
-<div class="card">
-  <h2>Image updates</h2>
+<div class="card" id="more-images">
+  <details class="more" open>
+  <summary>Image updates</summary>
   {% if img_added %}
     <h3 style="font-size:14px; color:#166534">Added ({{ img_added|length }})</h3>
     <ul>{% for i in img_added %}<li style="word-break:break-all"><a href="{{ i }}" target="_blank">{{ i }}</a></li>{% endfor %}</ul>
@@ -136,12 +455,14 @@
     <h3 style="font-size:14px; color:#991b1b">Removed ({{ img_removed|length }})</h3>
     <ul>{% for i in img_removed %}<li style="word-break:break-all"><a href="{{ i }}" target="_blank">{{ i }}</a></li>{% endfor %}</ul>
   {% endif %}
+  </details>
 </div>
 {% endif %}
 
-{% if art.regions %}
+{% if art.regions and not upd %}
 <div class="card">
-  <h2>Updated areas up close <span class="muted">({{ art.regions|length }} area(s) — click to open full size)</span></h2>
+  <details class="more" open>
+  <summary>Updated areas up close <span class="muted">({{ art.regions|length }} area(s) — click to open full size)</span></summary>
   <p class="muted">Each strip shows the same spot on the page — left = before,
     right = after, the changed area outlined in amber. Content that moved up or
     down the page is followed to where it now sits, so the two halves always
@@ -151,11 +472,13 @@
     <img loading="lazy" src="{{ url_for('change_art', change_id=c.id, name=r) }}" alt="Updated area {{ loop.index }}">
   </a>
   {% endfor %}
+  </details>
 </div>
 {% endif %}
 
 <div class="card">
-  <h2>Full-page screenshots{% if art.boxed %} <span class="muted">(updated areas boxed in red — click to open full size)</span>{% endif %}</h2>
+  <details class="more" open>
+  <summary>Full-page screenshots{% if upd and (umaps.old or umaps.new) %} <span class="muted">(numbered as the updates above — click to open full size)</span>{% elif art.boxed %} <span class="muted">(updated areas boxed in red — click to open full size)</span>{% endif %}</summary>
   {%- if not art.boxed and not art.regions and not c.visual_changed %}
   {#- The question every reviewer asks here: "why is nothing highlighted?"
       Answer it where the highlights would have been, not in a footnote. -#}
@@ -165,30 +488,36 @@
     accordion, or a detail (a date, a version, a link target) that does not
     alter a pixel. The sections above carry the whole change.</p>
   {%- endif %}
+  {% set numbered = upd and (umaps.old or umaps.new) %}
   <div class="shots shots2">
+    {% for side, cap, snap, boxed in (('old', 'BEFORE', old_snap, art.old_boxed), ('new', 'AFTER', new_snap, art.new_boxed)) %}
     <figure>
-      <figcaption>BEFORE ({{ old_snap.ts|localtime if old_snap else '' }})</figcaption>
-      {% if art.boxed %}<a href="{{ url_for('change_art', change_id=c.id, name=art.old_boxed) }}" target="_blank" title="Open full size"><img loading="lazy" src="{{ url_for('change_art', change_id=c.id, name=art.old_boxed) }}"></a>
-      {% elif old_snap and old_snap.dir %}<a href="{{ url_for('snapshot_screenshot', snap_id=old_snap.id) }}" target="_blank" title="Open full size"><img loading="lazy" src="{{ url_for('snapshot_screenshot', snap_id=old_snap.id) }}"></a>
+      <figcaption>{{ cap }} ({{ snap.ts|localtime if snap else '' }})</figcaption>
+      {% if numbered and snap and snap.dir %}
+      {#- the same numbers as the list, where the picture holds them -#}
+      <a href="{{ url_for('snapshot_screenshot', snap_id=snap.id) }}" target="_blank" title="Open full size" class="fshot">
+        <img loading="lazy" src="{{ url_for('snapshot_screenshot', snap_id=snap.id) }}">
+        {% if umaps[side] %}{% for d in umaps[side].dots %}{% set x = upd[d.n - 1] %}
+        <span class="pdot {{ tone(x) }}{{ ' about' if d.about }}" data-n="{{ d.n }}" style="left:{{ '%.2f' % d.x }}%; top:{{ '%.2f' % d.y }}%">{{ d.n }}</span>
+        {% endfor %}{% endif %}
+      </a>
+      {% elif art.boxed %}<a href="{{ url_for('change_art', change_id=c.id, name=boxed) }}" target="_blank" title="Open full size"><img loading="lazy" src="{{ url_for('change_art', change_id=c.id, name=boxed) }}"></a>
+      {% elif snap and snap.dir %}<a href="{{ url_for('snapshot_screenshot', snap_id=snap.id) }}" target="_blank" title="Open full size"><img loading="lazy" src="{{ url_for('snapshot_screenshot', snap_id=snap.id) }}"></a>
       {% else %}<p class="muted">not available</p>{% endif %}
     </figure>
-    <figure>
-      <figcaption>AFTER ({{ new_snap.ts|localtime if new_snap else '' }})</figcaption>
-      {% if art.boxed %}<a href="{{ url_for('change_art', change_id=c.id, name=art.new_boxed) }}" target="_blank" title="Open full size"><img loading="lazy" src="{{ url_for('change_art', change_id=c.id, name=art.new_boxed) }}"></a>
-      {% elif new_snap and new_snap.dir %}<a href="{{ url_for('snapshot_screenshot', snap_id=new_snap.id) }}" target="_blank" title="Open full size"><img loading="lazy" src="{{ url_for('snapshot_screenshot', snap_id=new_snap.id) }}"></a>
-      {% else %}<p class="muted">not available</p>{% endif %}
-    </figure>
+    {% endfor %}
   </div>
+  <style>
+    .fshot { position:relative; display:block; }
+    .fshot .pdot { min-width:22px; height:22px; border-radius:11px; font-size:12px; }
+  </style>
   {% if art.legacy and not art.boxed %}
   <figure style="margin-top:14px">
     <figcaption class="muted">DIFFERENCE (older format — updated pixels in red)</figcaption>
     <a href="{{ url_for('change_visualdiff', change_id=c.id) }}" target="_blank"><img loading="lazy" style="max-width:420px; width:100%; border:1px solid var(--line); border-radius:6px" src="{{ url_for('change_visualdiff', change_id=c.id) }}"></a>
   </figure>
   {% endif %}
-  <p class="muted" style="margin-top:12px">ℹ Screenshots can only show what is visible on the page.
-    An update inside a collapsed tab or accordion has no screenshot to appear in —
-    it is always caught in the <b>Text updates</b> section above, so when an update
-    says TEXT but shows little or nothing visual, look there.</p>
+  </details>
 </div>
 
 {% include "_notes.html" %}

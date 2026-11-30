@@ -4271,10 +4271,57 @@ def change_view(change_id):
             lib_diff = _sections_diff(old_snap["dir"], new_snap["dir"])
         except Exception:
             lib_diff = {}
+    # The updates as a reviewer reads them: merged, numbered in page order,
+    # placed on the two screenshots (updates.py). A failure here must never
+    # cost the page its evidence - the raw sections below still render.
+    upd, umaps = [], {"old": None, "new": None}
+    if old_snap and new_snap and old_snap["dir"] and new_snap["dir"]:
+        try:
+            import updates as _updates
+            s = db.get_settings()
+            ign = (s.get("ignore_patterns") or "").splitlines()
+            upd = _updates.build(old_snap["dir"], new_snap["dir"], c, s,
+                                 text_hunks=hunks if c["text_changed"] else None)
+            try:
+                fkeys = [f[0] for f in json.loads(c["facts"] or "[]")] or None
+            except Exception:
+                fkeys = None
+            upd, umaps = _updates.place(
+                upd, old_snap["dir"], new_snap["dir"], edits._accepted(c), fkeys,
+                hunks if c["text_changed"] else None, ign)
+        except Exception as exc:
+            app.logger.warning("updates for change %s: %s", change_id, exc)
+            upd, umaps = [], {"old": None, "new": None}
+    # The pixel close-ups (compare's BEFORE | AFTER strips) read the new way,
+    # Before above After, under the update they show: a visual update with no
+    # picture of its own (images, layout, a section) takes them; a page whose
+    # updates have no pictures at all shows them as one more row; where the
+    # updates are pictured already they would only repeat them.
+    uareas = []
+    if upd and art["regions"]:
+        areas = []
+        try:
+            from PIL import Image
+            for r in art["regions"][:8]:
+                with Image.open(Path(c["dir"]) / r) as im:
+                    W, H = im.size
+                w, h = (W - 10) / 2.0, H - 26      # compare._region_strip's layout
+                if w >= 20 and h >= 10:
+                    areas.append({"name": r, "ratio": "%.0f / %.0f" % (w, h),
+                                  "size": "%.3f%%" % (100.0 * W / w)})
+        except Exception:
+            areas = []
+        host = next((x for k in ("images", "layout", "component", "other")
+                     for x in upd if x["kind"] == k and not x.get("crops")), None)
+        if host is not None:
+            host["areas"] = areas
+        elif not any(x.get("crops") for x in upd):
+            uareas = areas
     notes, _n, n_open = _notes_for("change", change_id)
     return render_template("change_view.html", c=c, u=u,
                            old_snap=old_snap, new_snap=new_snap, hunks=hunks,
                            img_added=img_added, img_removed=img_removed,
+                           upd=upd, umaps=umaps, uareas=uareas,
                            art=art, lib_diff=lib_diff, renorm=renorm,
                            notes=notes, notes_open=n_open, notes_kind="change",
                            notes_target=change_id,
