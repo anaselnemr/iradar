@@ -820,18 +820,40 @@
                 background:transparent; color:var(--accent); font-size:13px;
                 font-weight:500; text-align:left; border-bottom:1px solid var(--line); }
     .esw-more:hover { background:var(--hover); filter:none; }
+    /* a tick box on every edit and one over the list, as on the pages table:
+       it sits outside the summary so ticking never opens the row */
+    .esw-sel { position:absolute; left:6px; top:9px; z-index:1; display:flex;
+               align-items:center; height:21px; margin:0; cursor:pointer; }
+    .esw-sel input { margin:0; cursor:pointer; }
+    .esw-row details > summary { padding-left:32px; }
+    .esw-head { position:relative; display:grid; grid-template-columns:62px minmax(0,1fr);
+                gap:12px; padding:7px 142px 7px 32px; color:var(--muted);
+                font-size:11.5px; font-weight:600; border-top:1px solid var(--line); }
+    .esw-head .esw-sel { top:5px; }
+    .esw-head span:first-of-type { text-align:right; }
+    .esw-list { border-top:0; }
+    .esw-head + .esw-list { border-top:1px solid var(--line); }
+    /* when the pages bar is up too, this one stands on top of it */
+    body:has(#bulkbar:not([hidden])) .esw-dock { bottom:76px; }
     @media (max-width:640px) {
       .esw-row details > summary { grid-template-columns:48px minmax(0,1fr) 14px; gap:8px;
                                    padding-right:6px; }
-      .esw-ok { position:static; padding:0 6px 10px 62px; }
+      .esw-head { grid-template-columns:48px minmax(0,1fr); gap:8px; padding-right:6px; }
+      .esw-ok { position:static; padding:0 6px 10px 88px; }
+      body:has(#bulkbar:not([hidden])) .esw-dock { bottom:120px; }
     }
   </style>
   <section class="esw" id="es-wide">
     <h3>ES-wide changes <b>{{ '{:,}'.format(es_list|length) }}</b></h3>
     {% set esw_fold = es_list|length > 12 %}
+    <div class="esw-head">
+      <label class="esw-sel" title="Select all {{ es_list|length }} ES-wide changes"><input type="checkbox" id="esw-selall" aria-label="Select all ES-wide changes"></label>
+      <span>Pages</span><span>Change</span>
+    </div>
     <div class="esw-list{{ ' folded' if esw_fold }}" id="esw-list">
       {% for e in es_list %}
       <div class="esw-row">
+        <label class="esw-sel"><input type="checkbox" class="eswsel" aria-label="Select this ES-wide change"></label>
         <details>
           <summary>
             <span class="esw-n"><b>{{ '{:,}'.format(e.pages) }}</b> <span>pages</span></span>
@@ -859,34 +881,20 @@
     </div>
     {% if esw_fold %}<button type="button" class="esw-more" id="esw-more"
       data-all="Show all {{ es_list|length }}" data-less="Show the top 10">Show all {{ es_list|length }}</button>{% endif %}
+    {#- the ticked edits' keys and changes are copied in at submit: approving
+        them together is the same as pressing each row's button in turn -#}
+    <form id="esw-bulk" method="post" action="{{ url_for('edits_approve') }}" hidden>
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+    </form>
+    <div class="bulkbar esw-dock" id="esw-dock" hidden>
+      <b><span id="esw-n">0</span> ES-wide selected</b>
+      <span class="muted" id="esw-p"></span>
+      <button type="button" class="selall-btn" id="esw-all" style="display:none">Select all {{ es_list|length }}</button>
+      <span style="flex:1"></span>
+      <button type="button" class="btn-sm" id="esw-go">Approve all</button>
+      <button type="button" class="btn-ghost btn-sm" id="esw-done" title="Clear the selection (Esc)">Done</button>
+    </div>
   </section>
-  <script>
-  (function () {
-    var b = document.getElementById('esw-more'), l = document.getElementById('esw-list');
-    if (!b || !l) return;
-    b.addEventListener('click', function () {
-      var folded = l.classList.toggle('folded');
-      b.textContent = folded ? b.dataset.all : b.dataset.less;
-      if (folded) l.scrollIntoView({block: 'nearest'});
-    });
-  })();
-  // an edit's pages load when it is first opened: all of them drawn up front
-  // would be thousands of rows nobody looks at
-  document.querySelectorAll('.esw-row details').forEach(function (d) {
-    d.addEventListener('toggle', function () {
-      var box = d.querySelector('.esw-rows');
-      if (!d.open || !box || box.dataset.done) return;
-      box.dataset.done = '1';
-      fetch(box.dataset.src, {credentials: 'same-origin'})
-        .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
-        .then(function (h) { box.innerHTML = h; })
-        .catch(function () {
-          box.dataset.done = '';
-          box.innerHTML = '<div class="muted">Could not load the pages. Close and open it again.</div>';
-        });
-    });
-  });
-  </script>
   <h3 class="esw-pc" id="page-changes">Page changes <b>{{ '{:,}'.format(total_match) }}</b></h3>
   {% endif %}
 
@@ -1837,6 +1845,101 @@ document.addEventListener('toggle', function (e) {
   // sections, then the reload moved them again. Kept for a page that wants
   // counts without applying (window.refreshFacets).
   window.refreshFacets = refreshFacets;
+})();
+</script>
+<script>
+// The ES-wide list. It can arrive inside the panel a filter swaps in place,
+// and scripts in swapped HTML never run - so everything here is bound once,
+// on document, and reads the list from the DOM at the moment it is needed.
+(function () {
+  // the first ten, the rest one click away
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('#esw-more');
+    var l = document.getElementById('esw-list');
+    if (!b || !l) return;
+    var folded = l.classList.toggle('folded');
+    b.textContent = folded ? b.dataset.all : b.dataset.less;
+    if (folded) l.scrollIntoView({block: 'nearest'});
+  });
+  // an edit's pages load when it is first opened: all of them drawn up front
+  // would be thousands of rows nobody looks at ('toggle' does not bubble,
+  // so this listens on the way down)
+  document.addEventListener('toggle', function (e) {
+    var d = e.target;
+    if (!d.matches || !d.matches('.esw-row details') || !d.open) return;
+    var box = d.querySelector('.esw-rows');
+    if (!box || box.dataset.done) return;
+    box.dataset.done = '1';
+    fetch(box.dataset.src, {credentials: 'same-origin'})
+      .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
+      .then(function (h) { box.innerHTML = h; })
+      .catch(function () {
+        box.dataset.done = '';
+        box.innerHTML = '<div class="muted">Could not load the pages. Close and open it again.</div>';
+      });
+  }, true);
+  // Ticking ES-wide edits, bound once on document so it keeps working after a
+  // filter swaps the panel in place. Everything is read from the DOM at the
+  // moment it is needed: each row's own Approve form carries its keys and
+  // change ids, and approving the ticked ones together posts their union.
+  if (!window.__eswSel) {
+    window.__eswSel = true;
+    var eswBoxes = function () { return Array.from(document.querySelectorAll('.eswsel')); };
+    var eswPicked = function () {
+      var ks = new Set(), cs = new Set(), n = 0;
+      eswBoxes().forEach(function (b) {
+        if (!b.checked) return;
+        n++;
+        var f = b.closest('.esw-row').querySelector('form.esw-ok');
+        f.querySelectorAll('input[name=k]').forEach(function (i) { ks.add(i.value); });
+        f.querySelectorAll('input[name=c]').forEach(function (i) { cs.add(i.value); });
+      });
+      return {n: n, ks: ks, cs: cs};
+    };
+    var eswRefresh = function () {
+      var dock = document.getElementById('esw-dock');
+      if (!dock) return;
+      var all = eswBoxes(), p = eswPicked();
+      dock.hidden = !p.n;
+      document.getElementById('esw-n').textContent = p.n === all.length && p.n > 1
+        ? 'All ' + p.n : String(p.n);
+      document.getElementById('esw-p').textContent = p.n
+        ? 'on ' + p.cs.size.toLocaleString() + ' page' + (p.cs.size === 1 ? '' : 's') : '';
+      document.getElementById('esw-all').style.display = (p.n && p.n < all.length) ? '' : 'none';
+      var sa = document.getElementById('esw-selall');
+      if (sa) { sa.checked = !!p.n && p.n === all.length; sa.indeterminate = !!p.n && p.n < all.length; }
+    };
+    var eswSet = function (on) { eswBoxes().forEach(function (b) { b.checked = on; }); eswRefresh(); };
+    document.addEventListener('change', function (e) {
+      if (e.target.id === 'esw-selall') eswSet(e.target.checked);
+      else if (e.target.classList && e.target.classList.contains('eswsel')) eswRefresh();
+    });
+    document.addEventListener('click', function (e) {
+      var id = e.target && e.target.id;
+      if (id === 'esw-all') eswSet(true);
+      else if (id === 'esw-done') eswSet(false);
+      else if (id === 'esw-go') {
+        var p = eswPicked();
+        if (!p.n) return;
+        if (!confirm('Approve ' + (p.n === 1 ? 'this ES-wide change' : 'these ' + p.n + ' ES-wide changes')
+                     + ' on all ' + p.cs.size.toLocaleString() + ' pages?')) return;
+        var f = document.getElementById('esw-bulk');
+        f.querySelectorAll('input.eswstage').forEach(function (n) { n.remove(); });
+        [['k', p.ks], ['c', p.cs]].forEach(function (pair) {
+          pair[1].forEach(function (v) {
+            var i = document.createElement('input');
+            i.type = 'hidden'; i.name = pair[0]; i.value = v; i.className = 'eswstage';
+            f.appendChild(i);
+          });
+        });
+        e.target.disabled = true;
+        f.submit();
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && eswPicked().n) eswSet(false);
+    });
+  }
 })();
 </script>
 {% endblock %}
