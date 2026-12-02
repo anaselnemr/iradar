@@ -788,10 +788,14 @@
     .esw-list { border-top:1px solid var(--line); }
     .esw-row { position:relative; border-bottom:1px solid var(--line); }
     .esw-row details > summary { list-style:none; cursor:pointer; display:grid;
-               grid-template-columns:62px minmax(0,1fr) 16px; gap:12px;
+               grid-template-columns:22px 62px minmax(0,1fr) 16px; gap:12px;
                align-items:start; padding:9px 142px 9px 6px; border-radius:4px; }
     .esw-row details > summary::-webkit-details-marker { display:none; }
     .esw-row details > summary:hover { background:var(--hover); }
+    /* the position, quiet like the pages table's #: plain grey, so it never
+       reads as a count next to the blue page figure */
+    .esw-i { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums;
+             padding-top:2px; }
     .esw-n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
     .esw-n b { font-size:14px; font-weight:600; color:var(--accent); }
     .esw-n span { color:var(--muted); font-size:11.5px; }
@@ -826,20 +830,21 @@
                align-items:center; height:21px; margin:0; cursor:pointer; }
     .esw-sel input { margin:0; cursor:pointer; }
     .esw-row details > summary { padding-left:32px; }
-    .esw-head { position:relative; display:grid; grid-template-columns:62px minmax(0,1fr);
+    .esw-head { position:relative; display:grid; grid-template-columns:22px 62px minmax(0,1fr);
                 gap:12px; padding:7px 142px 7px 32px; color:var(--muted);
                 font-size:11.5px; font-weight:600; border-top:1px solid var(--line); }
     .esw-head .esw-sel { top:5px; }
-    .esw-head span:first-of-type { text-align:right; }
+    .esw-head span:nth-of-type(2) { text-align:right; }
     .esw-list { border-top:0; }
     .esw-head + .esw-list { border-top:1px solid var(--line); }
     /* when the pages bar is up too, this one stands on top of it */
     body:has(#bulkbar:not([hidden])) .esw-dock { bottom:76px; }
     @media (max-width:640px) {
-      .esw-row details > summary { grid-template-columns:48px minmax(0,1fr) 14px; gap:8px;
+      .esw-row details > summary { grid-template-columns:18px 48px minmax(0,1fr) 14px; gap:8px;
                                    padding-right:6px; }
-      .esw-head { grid-template-columns:48px minmax(0,1fr); gap:8px; padding-right:6px; }
-      .esw-ok { position:static; padding:0 6px 10px 88px; }
+      .esw-head { grid-template-columns:18px 48px minmax(0,1fr); gap:8px; padding-right:6px; }
+      .esw-more-l { padding-left:114px !important; }
+      .esw-ok { position:static; padding:0 6px 10px 114px; }
       body:has(#bulkbar:not([hidden])) .esw-dock { bottom:120px; }
     }
   </style>
@@ -848,7 +853,7 @@
     {% set esw_fold = es_list|length > 12 %}
     <div class="esw-head">
       <label class="esw-sel" title="Select all {{ es_list|length }} ES-wide changes"><input type="checkbox" id="esw-selall" aria-label="Select all ES-wide changes"></label>
-      <span>Pages</span><span>Change</span>
+      <span>#</span><span>Pages</span><span>Change</span>
     </div>
     <div class="esw-list{{ ' folded' if esw_fold }}" id="esw-list">
       {% for e in es_list %}
@@ -856,6 +861,7 @@
         <label class="esw-sel"><input type="checkbox" class="eswsel" aria-label="Select this ES-wide change"></label>
         <details>
           <summary>
+            <span class="esw-i">{{ loop.index }}</span>
             <span class="esw-n"><b>{{ '{:,}'.format(e.pages) }}</b> <span>pages</span></span>
             <span class="esw-l">
               {% for l in e.labels[:2] %}<div title="{{ l }}">{{ l|edit_label }}</div>{% endfor %}
@@ -865,7 +871,7 @@
                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
           </summary>
           {% if e.labels|length > 2 %}
-          <div class="esw-l" style="padding:0 6px 6px 80px">{% for l in e.labels[2:] %}<div title="{{ l }}">{{ l|edit_label }}</div>{% endfor %}</div>
+          <div class="esw-l esw-more-l" style="padding:0 6px 6px 140px">{% for l in e.labels[2:] %}<div title="{{ l }}">{{ l|edit_label }}</div>{% endfor %}</div>
           {% endif %}
           <div class="esw-rows tablewrap" data-src="{{ url_for('edits_rows', c=e.changes|map(attribute='id')|list) }}"><div class="muted">Loading the {{ '{:,}'.format(e.pages) }} pages…</div></div>
         </details>
