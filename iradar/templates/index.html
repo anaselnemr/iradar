@@ -1878,7 +1878,7 @@ document.addEventListener('toggle', function (e) {
     box.dataset.done = '1';
     fetch(box.dataset.src, {credentials: 'same-origin'})
       .then(function (r) { if (!r.ok) throw r.status; return r.text(); })
-      .then(function (h) { box.innerHTML = h; })
+      .then(function (h) { box.innerHTML = h; if (window.eswListLoaded) window.eswListLoaded(box); })
       .catch(function () {
         box.dataset.done = '';
         box.innerHTML = '<div class="muted">Could not load the pages. Close and open it again.</div>';
@@ -1886,39 +1886,82 @@ document.addEventListener('toggle', function (e) {
   }, true);
   // Ticking ES-wide edits, bound once on document so it keeps working after a
   // filter swaps the panel in place. Everything is read from the DOM at the
-  // moment it is needed: each row's own Approve form carries its keys and
-  // change ids, and approving the ticked ones together posts their union.
+  // moment it is needed. An edit is picked whole (its row's box, every page
+  // that carries it) or in part (some of the pages in its opened list); each
+  // picked edit posts as its own group - its keys and its picked pages - so a
+  // page ticked under one edit is never approved for another it also carries.
   if (!window.__eswSel) {
     window.__eswSel = true;
-    var eswBoxes = function () { return Array.from(document.querySelectorAll('.eswsel')); };
+    var eswRows = function () { return Array.from(document.querySelectorAll('.esw-row')); };
+    var eswInner = function (row) { return Array.from(row.querySelectorAll('.eswpg')); };
+    var eswFormVals = function (row, name) {
+      return Array.from(row.querySelectorAll('form.esw-ok input[name=' + name + ']'))
+        .map(function (i) { return i.value; });
+    };
     var eswPicked = function () {
-      var ks = new Set(), cs = new Set(), n = 0;
-      eswBoxes().forEach(function (b) {
-        if (!b.checked) return;
-        n++;
-        var f = b.closest('.esw-row').querySelector('form.esw-ok');
-        f.querySelectorAll('input[name=k]').forEach(function (i) { ks.add(i.value); });
-        f.querySelectorAll('input[name=c]').forEach(function (i) { cs.add(i.value); });
+      var groups = [], cs = new Set();
+      eswRows().forEach(function (row) {
+        var box = row.querySelector('.eswsel'), c;
+        if (box && box.checked) c = eswFormVals(row, 'c');
+        else {
+          c = [];
+          eswInner(row).forEach(function (b) {
+            if (b.checked && b.value) c = c.concat(b.value.split(','));
+          });
+        }
+        if (!c.length) return;
+        c.forEach(function (v) { cs.add(v); });
+        groups.push({k: eswFormVals(row, 'k'), c: c.map(Number)});
       });
-      return {n: n, ks: ks, cs: cs};
+      return {n: groups.length, groups: groups, cs: cs};
+    };
+    // a row's own box follows its pages: all ticked = the whole edit,
+    // some = a dash, none = empty
+    var eswFromInner = function (row) {
+      var inner = eswInner(row), box = row.querySelector('.eswsel');
+      if (!inner.length || !box) return;
+      var on = inner.filter(function (b) { return b.checked; }).length;
+      box.checked = on === inner.length;
+      box.indeterminate = on > 0 && on < inner.length;
+      var ha = row.querySelector('.eswpg-all');
+      if (ha) { ha.checked = box.checked; ha.indeterminate = box.indeterminate; }
+    };
+    var eswSetRow = function (row, on) {
+      var box = row.querySelector('.eswsel');
+      if (box) { box.checked = on; box.indeterminate = false; }
+      eswInner(row).forEach(function (b) { b.checked = on; });
+      var ha = row.querySelector('.eswpg-all');
+      if (ha) { ha.checked = on; ha.indeterminate = false; }
     };
     var eswRefresh = function () {
       var dock = document.getElementById('esw-dock');
       if (!dock) return;
-      var all = eswBoxes(), p = eswPicked();
+      var rows = eswRows(), p = eswPicked();
+      var whole = rows.filter(function (r) { var b = r.querySelector('.eswsel'); return b && b.checked; }).length;
       dock.hidden = !p.n;
-      document.getElementById('esw-n').textContent = p.n === all.length && p.n > 1
-        ? 'All ' + p.n : String(p.n);
+      document.getElementById('esw-n').textContent = whole === rows.length && whole > 1
+        ? 'All ' + whole : String(p.n);
       document.getElementById('esw-p').textContent = p.n
         ? 'on ' + p.cs.size.toLocaleString() + ' page' + (p.cs.size === 1 ? '' : 's') : '';
-      document.getElementById('esw-all').style.display = (p.n && p.n < all.length) ? '' : 'none';
+      document.getElementById('esw-all').style.display = (p.n && whole < rows.length) ? '' : 'none';
       var sa = document.getElementById('esw-selall');
-      if (sa) { sa.checked = !!p.n && p.n === all.length; sa.indeterminate = !!p.n && p.n < all.length; }
+      if (sa) { sa.checked = !!rows.length && whole === rows.length; sa.indeterminate = !!p.n && whole < rows.length; }
     };
-    var eswSet = function (on) { eswBoxes().forEach(function (b) { b.checked = on; }); eswRefresh(); };
+    var eswSet = function (on) { eswRows().forEach(function (r) { eswSetRow(r, on); }); eswRefresh(); };
+    // a list that loads after its edit was ticked arrives ticked
+    window.eswListLoaded = function (box) {
+      var row = box.closest('.esw-row'), b = row && row.querySelector('.eswsel');
+      if (b && b.checked) eswSetRow(row, true);
+    };
     document.addEventListener('change', function (e) {
-      if (e.target.id === 'esw-selall') eswSet(e.target.checked);
-      else if (e.target.classList && e.target.classList.contains('eswsel')) eswRefresh();
+      var t = e.target, row = t.closest && t.closest('.esw-row');
+      if (t.id === 'esw-selall') eswSet(t.checked);
+      else if (t.classList.contains('eswsel')) { eswSetRow(row, t.checked); eswRefresh(); }
+      else if (t.classList.contains('eswpg-all')) {
+        eswInner(row).forEach(function (b) { b.checked = t.checked; });
+        eswFromInner(row); eswRefresh();
+      }
+      else if (t.classList.contains('eswpg')) { eswFromInner(row); eswRefresh(); }
     });
     document.addEventListener('click', function (e) {
       var id = e.target && e.target.id;
@@ -1928,15 +1971,13 @@ document.addEventListener('toggle', function (e) {
         var p = eswPicked();
         if (!p.n) return;
         if (!confirm('Approve ' + (p.n === 1 ? 'this ES-wide change' : 'these ' + p.n + ' ES-wide changes')
-                     + ' on all ' + p.cs.size.toLocaleString() + ' pages?')) return;
+                     + ' on ' + p.cs.size.toLocaleString() + ' page' + (p.cs.size === 1 ? '' : 's') + '?')) return;
         var f = document.getElementById('esw-bulk');
         f.querySelectorAll('input.eswstage').forEach(function (n) { n.remove(); });
-        [['k', p.ks], ['c', p.cs]].forEach(function (pair) {
-          pair[1].forEach(function (v) {
-            var i = document.createElement('input');
-            i.type = 'hidden'; i.name = pair[0]; i.value = v; i.className = 'eswstage';
-            f.appendChild(i);
-          });
+        p.groups.forEach(function (g) {
+          var i = document.createElement('input');
+          i.type = 'hidden'; i.name = 'g'; i.value = JSON.stringify(g); i.className = 'eswstage';
+          f.appendChild(i);
         });
         e.target.disabled = true;
         f.submit();

@@ -109,6 +109,67 @@ def test_dashboard_summary_keeps_inventory_health_and_updates_in_order():
     assert 'Check all pages' in body[controls:progress]
 
 
+def test_es_wide_edit_approves_on_the_ticked_pages_only():
+    """Each page under an opened ES-wide edit has its own tick box carrying
+    its change ids. Ticked pages post as a group of that edit's keys and only
+    those pages: the edit is approved there and nowhere else, and a second
+    edit those pages also carry stays open unless it was ticked too."""
+    import json
+    import edits
+    con = db.connect()
+    n = edits.SHARED_MIN
+    ids = list(range(9201, 9201 + n))
+    a = ["t-|Old banner A", "“Old banner A” removed"]
+    b = ["t+|New footer B", "“New footer B” added"]
+    try:
+        for k, uid in enumerate(ids):
+            con.execute("INSERT INTO urls(id, url, active, ptype, last_status)"
+                        " VALUES(?, ?, 1, 'Part', 'changed')",
+                        (uid, "https://www.infineon.com/part/G%d" % k))
+            con.execute("INSERT INTO changes(url_id, ts, text_changed, summary,"
+                        " reviewed, facts) VALUES(?, '2099-01-01 00:30:00', 1,"
+                        " 'page text', 0, ?)", (uid, json.dumps([a, b])))
+        con.commit()
+        app._ES_CACHE.clear()
+        cid = {r[1]: r[0] for r in con.execute(
+            "SELECT id, url_id FROM changes WHERE url_id BETWEEN ? AND ?", (ids[0], ids[-1]))}
+        page = _ok("/?status=changed").data.decode("utf-8", "replace")
+        es = page[page.index('id="es-wide"'):page.index('id="page-changes"')]
+        assert es.count('class="eswsel"') == es.count('class="esw-row"') >= 1
+        src = re.search(r'data-src="([^"]+)"', es).group(1).replace("&amp;", "&")
+        rows_html = _ok(src).data.decode("utf-8", "replace")
+        assert 'class="eswpg-all"' in rows_html
+        assert rows_html.count('class="eswpg"') == n
+        assert 'value="%d"' % cid[ids[0]] in rows_html
+
+        # edit A ticked on the first two pages only
+        r = _client.post("/edits/approve", data={
+            "g": [json.dumps({"k": [a[0]], "c": [cid[ids[0]], cid[ids[1]]]})],
+            "next": "/?status=changed", "_csrf": _csrf()})
+        assert r.status_code in (302, 303)
+        got = {r[0]: (r[1], json.loads(r[2] or "[]")) for r in con.execute(
+            "SELECT url_id, IFNULL(reviewed,0), accepted FROM changes"
+            " WHERE url_id BETWEEN ? AND ?", (ids[0], ids[-1]))}
+        assert got[ids[0]] == (0, [a[0]]) and got[ids[1]] == (0, [a[0]]), got
+        assert all(got[u] == (0, []) for u in ids[2:]), "untouched pages stay open"
+
+        # both edits in one post, as two groups: B whole, A on page 3 only
+        r = _client.post("/edits/approve", data={
+            "g": [json.dumps({"k": [b[0]], "c": [cid[u] for u in ids]}),
+                  json.dumps({"k": [a[0]], "c": [cid[ids[2]]]})],
+            "next": "/?status=changed", "_csrf": _csrf()})
+        got = {r[0]: r[1] for r in con.execute(
+            "SELECT url_id, IFNULL(reviewed,0) FROM changes"
+            " WHERE url_id BETWEEN ? AND ?", (ids[0], ids[-1]))}
+        assert [got[u] for u in ids[:3]] == [1, 1, 1], got
+        assert all(not got[u] for u in ids[3:]), "A was not ticked there"
+    finally:
+        con.execute("DELETE FROM changes WHERE url_id BETWEEN ? AND ?", (ids[0], ids[-1]))
+        con.execute("DELETE FROM urls WHERE id BETWEEN ? AND ?", (ids[0], ids[-1]))
+        con.commit()
+        con.close()
+
+
 def test_updated_filter_lists_es_wide_edits_first_and_approves_each_at_once():
     """The Updated filter reads as edits: each ES-wide edit once with its
     pages and one Approve for all of them, then the table of pages that
@@ -150,6 +211,7 @@ def test_updated_filter_lists_es_wide_edits_first_and_approves_each_at_once():
         rows_html = _ok(src).data.decode("utf-8", "replace")
         assert rows_html.count("<tr>") == n + 1, "header + every page that carries it"
         assert 'class="urlcell"' in rows_html and 'class="rowsel"' not in rows_html
+        assert rows_html.count('class="eswpg"') == n, "each page has its own tick box"
         assert "/part/E1" in rows_html and "/part/E0" not in rows_html
         assert "Approve all %d" % n in es
         assert 'class="esw-more"' not in es, "a short list is not folded"

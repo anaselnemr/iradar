@@ -1,9 +1,14 @@
 {#- One Dashboard page row: the page table and an ES-wide edit's own list
-    of pages draw the same row. sel=false leaves out the checkbox (the
-    edit is approved as a whole). -#}
-{% macro row(u, pos, sel=true) %}
+    of pages draw the same row. sel=false leaves out the checkbox; esw (the
+    page's change ids under that edit) gives it the edit's own tick box. -#}
+{% macro row(u, pos, sel=true, esw=none) %}
     <tr>
-      {% if sel %}
+      {% if esw is not none %}
+      {#- a page under an ES-wide edit: its tick picks this page for that
+          edit's approval and carries the page's open change(s) of it -#}
+      <td><input type="checkbox" class="eswpg" value="{{ esw|join(',') }}"
+                 aria-label="Select this page for this ES-wide change"></td>
+      {% elif sel %}
       <td><input type="checkbox" class="rowsel" form="bulkform" name="ids"
                  value="{{ u.id }}" data-pos="{{ pos }}"></td>
       {% else %}<td></td>{% endif %}

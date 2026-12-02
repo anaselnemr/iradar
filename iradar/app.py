@@ -9791,6 +9791,7 @@ def edits_rows():
     except ValueError:
         ids = []
     con = db.connect()
+    cmap = {}
     try:
         urls = []
         if ids:
@@ -9799,33 +9800,63 @@ def edits_rows():
                 f"SELECT {_DASH_ROW_COLS} FROM urls u WHERE u.id IN"
                 f" (SELECT url_id FROM changes WHERE id IN ({marks}))"
                 f" ORDER BY {_dash_order('page')}, u.id", ids).fetchall()
+            # each row's tick box carries its page's open change(s) of this
+            # edit, so approving ticked pages approves exactly those
+            for cid, uid in con.execute(
+                    f"SELECT id, url_id FROM changes WHERE id IN ({marks})", ids):
+                cmap.setdefault(uid, []).append(cid)
         st = _dash_static(con)
     finally:
         con.close()
     new_cutoff = max(
         (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S"),
         db.get_settings().get("new_badge_since") or "")
-    return render_template("_edit_rows.html", urls=urls, ranks=st["ranks"],
+    return render_template("_edit_rows.html", urls=urls, cmap=cmap, ranks=st["ranks"],
                            bulk_days=st["bulk_days"], new_cutoff=new_cutoff,
                            settings=db.get_settings(), level_names=LEVEL_NAMES)
 
 
 @app.route("/edits/approve", methods=["POST"])
 def edits_approve():
-    """Approve one ES-wide edit on every page that carries it, at once."""
+    """Approve ES-wide edits at once: one edit on every page that carries it
+    (k + c), or several from the list's tick boxes, each as a group of its
+    own keys and the pages ticked for it (g, JSON {"k": [...], "c": [...]}).
+    A group per edit keeps a page ticked under one edit from being approved
+    for another edit it also carries but was not ticked for."""
     nxt = request.form.get("next") or url_for("index", status="changed")
-    keys = request.form.getlist("k")
+    groups = []
     try:
-        ids = [int(i) for i in request.form.getlist("c")]
-    except ValueError:
-        ids = []
-    if not keys or not ids:
+        for g in request.form.getlist("g"):
+            g = json.loads(g)
+            groups.append(([str(k) for k in g.get("k") or []],
+                           [int(i) for i in g.get("c") or []]))
+        if request.form.getlist("k"):
+            groups.append((request.form.getlist("k"),
+                           [int(i) for i in request.form.getlist("c")]))
+    except (ValueError, TypeError, AttributeError):
+        groups = []
+    groups = [(k, c) for k, c in groups if k and c]
+    if not groups:
         flash("Nothing to approve.")
         return redirect(nxt)
     con = db.connect()
     try:
-        touched, approved = edits.accept(con, keys, ids, _reviewer(), db.now_iso(),
-                                         db.get_settings())
+        now, st, who = db.now_iso(), db.get_settings(), _reviewer()
+        allids = sorted({i for _, c in groups for i in c})
+        q = ("SELECT id, url_id, IFNULL(reviewed,0), IFNULL(accepted,'')"
+             " FROM changes WHERE id IN (%s)" % ",".join("?" * len(allids)))
+        before = {r[0]: r for r in con.execute(q, allids)}
+        for keys, ids in groups:
+            edits.accept(con, keys, ids, who, now, st)
+        # counted per page, once, however many ticked edits it carried
+        touched, approved = set(), set()
+        for r in con.execute(q, allids):
+            b0 = before.get(r[0])
+            if b0 and (r[2], r[3]) != (b0[2], b0[3]):
+                touched.add(r[1])
+                if r[2] and not b0[2]:
+                    approved.add(r[1])
+        touched, approved = len(touched), len(approved)
         con.commit()
     finally:
         con.close()
